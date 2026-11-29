@@ -21,7 +21,7 @@ const uint32_t WAKES_PER_DAY = 10536UL;
 
 // CRITICAL: Must use uint32_t to hold numbers above 65,535
 uint32_t wakeCount = 0;
-uint16_t resetDays = 15;  // Default to 15 days maximum    
+uint16_t resetDays = 7;  // Default to 7 days maximum    
 uint32_t maxWakes;   // Will be calculated based on ADC reading
 uint16_t adcValue;
 
@@ -80,19 +80,19 @@ void send_char(char c) {
 
   // Start Bit (LOW)
   PORTB &= ~(1 << TX_PIN);
-  _delay_us(412); // 1/2400 baud = 416.67us, rounded to 408us for timing
+  _delay_us(414); // 1/2400 baud = 416.67us, rounded to 408us for timing
 
   // 8 Data Bits
   for (uint8_t i = 0; i < 8; i++) {
     if (c & 1) PORTB |= (1 << TX_PIN);
     else       PORTB &= ~(1 << TX_PIN);
     c >>= 1;
-    _delay_us(412); 
+    _delay_us(414); 
   }
 
   // Stop Bit (HIGH)
   PORTB |= (1 << TX_PIN);
-  _delay_us(416); // Stop bit duration
+  _delay_us(700); // Stop bit duration
 
   SREG = oldSREG; // Restore interrupts
 }
@@ -153,9 +153,10 @@ void setup() {
   // print_str_p(PSTR("\nStart\n"));
   #endif
 
-  pinMode(RESET_PIN, OUTPUT);
-  digitalWrite(RESET_PIN, HIGH); 
-
+  // Open-drain idle state: pin floats so FakeTec's 3.3V pull-up holds RST HIGH
+  digitalWrite(RESET_PIN, LOW);
+  pinMode(RESET_PIN, INPUT);
+  
   if (isOpenPin()) {
     maxWakes = (uint32_t)resetDays * WAKES_PER_DAY;
     #if DEBUG
@@ -180,11 +181,11 @@ void setup() {
     print_str_p(PSTR("\n"));
     #endif
   }
-
+  // maxWakes = 1;
   #if DEBUG
     delay(20);
-    flashNumber(adcValue); // Flash ADC value for debugging
-    // flashNumber(maxWakes); // Flash maxWakes for debugging
+    // flashNumber(adcValue); // Flash ADC value for debugging
+    flashNumber(maxWakes); // Flash maxWakes for debugging
   #else
     print_str_p(PSTR("ADC "));
     print_num(adcValue);
@@ -211,9 +212,11 @@ void loop() {
     #if !DEBUG
     print_str_p(PSTR("Rst\n"));
     #endif
-    digitalWrite(RESET_PIN, LOW);       
-    delay(200);                          
-    digitalWrite(RESET_PIN, HIGH);      
+    // Pull RST to GND for 1,000ms, then release back to floating INPUT
+    digitalWrite(RESET_PIN, LOW);
+    pinMode(RESET_PIN, OUTPUT);
+    delay(1000);
+    pinMode(RESET_PIN, INPUT);
     
     wakeCount = 0;                      
   }
