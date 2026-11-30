@@ -133,6 +133,9 @@ bool isOpenPin() {
   pinMode(DELAY_PIN, INPUT_PULLUP);
   delayMicroseconds(500); // Give pull-up time to settle pin voltage
   int pullupRead = analogRead(DELAY_PIN);
+  print_str_p(PSTR("\npuR "));
+  print_num(pullupRead);
+  print_str_p(PSTR("\n"));
   // flashNumber(pullupRead); // Flash ADC value for debugging
   // Step 2: Turn off internal pull-up for normal ADC sampling later
   pinMode(DELAY_PIN, INPUT);
@@ -157,28 +160,27 @@ void setup() {
   digitalWrite(RESET_PIN, LOW);
   pinMode(RESET_PIN, INPUT);
   
+  // MOSFET gate control: drive HIGH to turn on MOSFET, LOW to turn off, keep off until delay read and maxWakes calculated
+  // pinMode(RESET_PIN, OUTPUT);
+  // digitalWrite(RESET_PIN, LOW);
+  
   if (isOpenPin()) {
     maxWakes = (uint32_t)resetDays * WAKES_PER_DAY;
     #if DEBUG
     delay(20);
     flashNumber(101010); // Flash maxWakes for debugging
     #else
-    print_str_p(PSTR("\nOpen "));
-    print_num(resetDays);
-    print_str_p(PSTR("\n"));
-    adcValue = analogRead(DELAY_PIN); // get ADC value for printing later
+    print_str_p(PSTR("\nOpen "));   
     #endif
     } else {
     // 1. Read pin value to determine resistor scaling
-    adcValue = analogRead(DELAY_PIN);       
+    adcValue = analogRead(DELAY_PIN);
     // 2. Calculate target wakes based on adcValue and scaling factor
     maxWakes = (uint32_t)resetDays * WAKES_PER_DAY * adcValue / 1023;
     if (adcValue < 15) maxWakes = 3; // Shorted = test mode, 3 wakes before reset
     if (maxWakes < 3) maxWakes = 3; // Safeguard: Ensure at least 3 wakes before reset
     #if !DEBUG
     print_str_p(PSTR("\nScaled "));
-    print_num(resetDays);
-    print_str_p(PSTR("\n"));
     #endif
   }
   // maxWakes = 1;
@@ -187,9 +189,11 @@ void setup() {
     // flashNumber(adcValue); // Flash ADC value for debugging
     flashNumber(maxWakes); // Flash maxWakes for debugging
   #else
+    print_num(resetDays);
+    print_str_p(PSTR("\n")); 
     print_str_p(PSTR("ADC "));
     print_num(adcValue);
-    print_str_p(PSTR("\nWakes "));
+    print_str_p(PSTR("\nmW "));
     print_num(maxWakes);
     print_str_p(PSTR("\n\n"));
   #endif 
@@ -205,6 +209,8 @@ void setup() {
   sei();                                 
   
   set_sleep_mode(SLEEP_MODE_PWR_DOWN);   
+  // Setup complete, now pull RST HIGH to turn on MOSFET and allow FakeTec to run
+  // digitalWrite(RESET_PIN, HIGH);
 }
 
 void loop() {
@@ -212,11 +218,17 @@ void loop() {
     #if !DEBUG
     print_str_p(PSTR("Rst\n"));
     #endif
-    // Pull RST to GND for 1,000ms, then release back to floating INPUT
+
+    // Pull RST to GND for 200ms, then release back to floating INPUT
     digitalWrite(RESET_PIN, LOW);
     pinMode(RESET_PIN, OUTPUT);
-    delay(1000);
+    delay(500);
     pinMode(RESET_PIN, INPUT);
+
+    //MOSFET gate control: drive LOW to turn off MOSFET, HIGH to turn on
+    // digitalWrite(RESET_PIN, LOW);       
+    // delay(2000);                          
+    // digitalWrite(RESET_PIN, HIGH);    
     
     wakeCount = 0;                      
   }
