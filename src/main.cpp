@@ -1,17 +1,25 @@
 #include <Arduino.h>
 #include <avr/sleep.h>
 #include <avr/wdt.h>
+#include <util/delay.h> // Native AVR cycle-accurate delay header
 
-// Debug configuration
-#define DEBUG 0 // Set to 0 to disable debug output
+// --- DEBUG CONFIGURATION ---
+// Set one to 1 to enable. Both off = no debug output (smallest, lowest power).
+#define DEBUG_SERIAL 0  // 2400 baud bit-bang serial output on TX_PIN
+#define DEBUG_LED    0  // Blink-code output on LED_PIN (connect LED + resistor to GND)
 
-#ifndef WDTIE
-#define WDTIE WDIE  
+#if DEBUG_SERIAL && DEBUG_LED
+#error "DEBUG_SERIAL and DEBUG_LED together exceed the ATtiny13A's 1KB flash - enable only one"
 #endif
 
-// MicroCore built-in low-flash Serial
-#define TX_PIN PB0                      // Physical Leg 5 (PB0) - Fixed macro name!
-const int RESET_PIN = 4;                // Physical Leg 3 (PB4) -> Reset output
+#ifndef WDTIE
+#define WDTIE WDIE
+#endif
+
+// --- PIN ASSIGNMENTS ---
+const uint8_t RESET_PIN = PB0;          // Physical Leg 5 (PB0) -> Reset output (open-drain)
+#define TX_PIN PB1                      // Physical Leg 6 (PB1) -> Serial TX (DEBUG_SERIAL)
+const uint8_t LED_PIN = PB4;            // Physical Leg 3 (PB4) -> Debug LED (DEBUG_LED)
 const analog_pin_t DELAY_PIN = A3;      // Physical Leg 2 (PB3) -> Delay input
 
 // --- VOLTAGE-CALIBRATED CONSTANTS ---
@@ -20,29 +28,34 @@ const analog_pin_t DELAY_PIN = A3;      // Physical Leg 2 (PB3) -> Delay input
 const uint32_t WAKES_PER_DAY = 10536UL;
 
 // CRITICAL: Must use uint32_t to hold numbers above 65,535
-uint32_t wakeCount = 0;
-uint16_t resetDays = 7;  // Default to 7 days maximum    
-uint32_t maxWakes;   // Will be calculated based on ADC reading
-uint16_t adcValue;
+volatile uint32_t wakeCount = 0;
+uint16_t resetDays = 7;  // Default to 7 days maximum
+uint32_t maxWakes;       // Will be calculated based on ADC reading
+uint16_t adcValue;       // ADC reading of DELAY_PIN with internal pull-up enabled
+
+// ADC thresholds (reading taken with internal pull-up forming a divider with the resistor)
+const uint16_t ADC_SHORT_MAX = 15;   // Below this = shorted to GND (test mode)
+const uint16_t ADC_OPEN_MIN  = 620;  // Above this = no resistor present
 
 
 ISR(WDT_vect) {
-  wakeCount++; 
+  wakeCount++;
 }
 
 
-#if DEBUG
+#if DEBUG_LED
 // --- LIGHTWEIGHT BLINK DEBUGGER ROUTINE ---
+// Each digit is shown as that many long blinks; a zero digit is one short blink.
 void flashNumber(uint32_t val) {
   uint32_t divisor = 100000UL;  // Handle up to 6 digits
   bool started = false;
 
-  digitalWrite(RESET_PIN, LOW);
-  delay(1500); 
+  digitalWrite(LED_PIN, LOW);
+  delay(1500);
 
   while (divisor > 0) {
-    uint32_t digit = 0;
-    
+    uint8_t digit = 0;
+
     while (val >= divisor) {
       val -= divisor;
       digit++;
@@ -50,29 +63,24 @@ void flashNumber(uint32_t val) {
 
     if (digit > 0 || started || divisor == 1) {
       started = true;
-      
+
       if (digit == 0) {
-        digitalWrite(RESET_PIN, HIGH); delay(40);
-        digitalWrite(RESET_PIN, LOW);  delay(300);
+        digitalWrite(LED_PIN, HIGH); delay(40);
+        digitalWrite(LED_PIN, LOW);  delay(300);
       } else {
-        for (uint32_t i = 0; i < digit; i++) {
-          digitalWrite(RESET_PIN, HIGH); delay(800);
-          digitalWrite(RESET_PIN, LOW);  delay(300);
+        for (uint8_t i = 0; i < digit; i++) {
+          digitalWrite(LED_PIN, HIGH); delay(800);
+          digitalWrite(LED_PIN, LOW);  delay(300);
         }
       }
-      delay(1500); 
+      delay(1500);
     }
     divisor /= 10;
   }
-  
-  digitalWrite(RESET_PIN, HIGH);
-  delay(1000);
 }
-#else
-#include <util/delay.h> // Native AVR cycle-accurate delay header
+#endif
 
-#define TX_PIN PB0
-
+#if DEBUG_SERIAL
 // --- 2400 BAUD SERIAL TRANSMITTER ---
 void send_char(char c) {
   uint8_t oldSREG = SREG;
@@ -80,14 +88,14 @@ void send_char(char c) {
 
   // Start Bit (LOW)
   PORTB &= ~(1 << TX_PIN);
-  _delay_us(414); // 1/2400 baud = 416.67us, rounded to 408us for timing
+  _delay_us(414); // 1/2400 baud = 416.67us, trimmed for loop overhead
 
   // 8 Data Bits
   for (uint8_t i = 0; i < 8; i++) {
     if (c & 1) PORTB |= (1 << TX_PIN);
     else       PORTB &= ~(1 << TX_PIN);
     c >>= 1;
-    _delay_us(414); 
+    _delay_us(414);
   }
 
   // Stop Bit (HIGH)
@@ -110,7 +118,7 @@ void print_str_p(const char* str) {
 void print_num(uint32_t val) {
   static const uint32_t divisors[] = {100000UL, 10000UL, 1000UL, 100UL, 10UL, 1UL};
   bool started = false;
-  
+
   for (uint8_t i = 0; i < 6; i++) {
     uint32_t d = divisors[i];
     uint8_t digit = 0;
@@ -124,6 +132,12 @@ void print_num(uint32_t val) {
     }
   }
 }
+
+#define DBG_STR(s) print_str_p(PSTR(s))
+#define DBG_NUM(n) print_num(n)
+#else
+#define DBG_STR(s)
+#define DBG_NUM(n)
 #endif
 
 bool isOpenPin() {
@@ -132,108 +146,126 @@ bool isOpenPin() {
   // Step 1: Turn on internal pull-up (~35k-50k ohm)
   pinMode(DELAY_PIN, INPUT_PULLUP);
   delayMicroseconds(500); // Give pull-up time to settle pin voltage
-  int pullupRead = analogRead(DELAY_PIN);
-  print_str_p(PSTR("\npuR "));
-  print_num(pullupRead);
-  print_str_p(PSTR("\n"));
-  // flashNumber(pullupRead); // Flash ADC value for debugging
-  // Step 2: Turn off internal pull-up for normal ADC sampling later
+  // Keep this reading for scaling: without the pull-up, a resistor to GND just reads ~0
+  adcValue = analogRead(DELAY_PIN);
+  // Step 2: Turn off internal pull-up to save power
   pinMode(DELAY_PIN, INPUT);
-  
+
   // EVALUATION:
   // - Open Pin: Internal pull-up easily pulls pin to VCC -> ADC reads ~1010-1023.
   // - Resistor to GND: Resistor forms a voltage divider with the internal pull-up,
-  //   pulling the voltage down significantly (< 950 even with a large 100k resistor).
-  
-  return (pullupRead > 620); 
+  //   pulling the voltage down significantly.
+
+  return (adcValue > ADC_OPEN_MIN);
 }
 
 void setup() {
-  #if !DEBUG
-  DDRB |= (1 << TX_PIN);   
-  PORTB |= (1 << TX_PIN);  
-  _delay_ms(50);
-  // print_str_p(PSTR("\nStart\n"));
+  // Unused pins: enable internal pull-ups (DDRB is 0 at reset = input) so they don't float.
+  // PB2 (leg 7) is always unused; TX/LED pins are unused when their debug option is off.
+  // PB5 (leg 1) is the ATtiny's own RESET and already has a permanent internal pull-up.
+  uint8_t unusedPins = (1 << PB2);
+  #if !DEBUG_SERIAL
+  unusedPins |= (1 << TX_PIN);
   #endif
+  #if !DEBUG_LED
+  unusedPins |= (1 << LED_PIN);
+  #endif
+  PORTB |= unusedPins;
 
   // Open-drain idle state: pin floats so FakeTec's 3.3V pull-up holds RST HIGH
   digitalWrite(RESET_PIN, LOW);
   pinMode(RESET_PIN, INPUT);
-  
-  // MOSFET gate control: drive HIGH to turn on MOSFET, LOW to turn off, keep off until delay read and maxWakes calculated
-  // pinMode(RESET_PIN, OUTPUT);
-  // digitalWrite(RESET_PIN, LOW);
-  
+
+  #if DEBUG_SERIAL
+  DDRB |= (1 << TX_PIN);   // TX idles HIGH
+  PORTB |= (1 << TX_PIN);
+  _delay_ms(50);
+  #endif
+
+  #if DEBUG_LED
+  digitalWrite(LED_PIN, LOW);
+  pinMode(LED_PIN, OUTPUT);
+  #endif
+
   if (isOpenPin()) {
     maxWakes = (uint32_t)resetDays * WAKES_PER_DAY;
-    #if DEBUG
-    delay(20);
-    flashNumber(101010); // Flash maxWakes for debugging
-    #else
-    print_str_p(PSTR("\nOpen "));   
+    #if DEBUG_LED
+    flashNumber(101010); // Marker: no resistor present
     #endif
+    DBG_STR("\nOpen ");
+  } else {
+    // Scale linearly across the resistor band (ADC_SHORT_MAX..ADC_OPEN_MIN) so the
+    // largest resistor below the open threshold approaches the full resetDays
+    if (adcValue < ADC_SHORT_MAX) {
+      maxWakes = 3; // Shorted = test mode, 3 wakes (~24s) before reset
     } else {
-    // 1. Read pin value to determine resistor scaling
-    adcValue = analogRead(DELAY_PIN);
-    // 2. Calculate target wakes based on adcValue and scaling factor
-    maxWakes = (uint32_t)resetDays * WAKES_PER_DAY * adcValue / 1023;
-    if (adcValue < 15) maxWakes = 3; // Shorted = test mode, 3 wakes before reset
+      maxWakes = (uint32_t)resetDays * WAKES_PER_DAY * (adcValue - ADC_SHORT_MAX)
+                 / (ADC_OPEN_MIN - ADC_SHORT_MAX);
+    }
     if (maxWakes < 3) maxWakes = 3; // Safeguard: Ensure at least 3 wakes before reset
-    #if !DEBUG
-    print_str_p(PSTR("\nScaled "));
-    #endif
+    DBG_STR("\nScaled ");
   }
-  // maxWakes = 1;
-  #if DEBUG
-    delay(20);
-    // flashNumber(adcValue); // Flash ADC value for debugging
-    flashNumber(maxWakes); // Flash maxWakes for debugging
-  #else
-    print_num(resetDays);
-    print_str_p(PSTR("\n")); 
-    print_str_p(PSTR("ADC "));
-    print_num(adcValue);
-    print_str_p(PSTR("\nmW "));
-    print_num(maxWakes);
-    print_str_p(PSTR("\n\n"));
-  #endif 
+
+  DBG_NUM(resetDays);
+  DBG_STR("\nADC ");
+  DBG_NUM(adcValue);
+  DBG_STR("\nmW ");
+  DBG_NUM(maxWakes);
+  DBG_STR("\n\n");
+
+  #if DEBUG_LED
+  // flashNumber(adcValue); // Flash ADC value for debugging
+  flashNumber(maxWakes);
+  #endif
+
   // Turn off ADC peripherals to save power
-  ADCSRA &= ~(1 << ADEN);        
-  ACSR |= (1 << ACD);            
+  ADCSRA &= ~(1 << ADEN);
+  ACSR |= (1 << ACD);
+  // Disable PB3's digital input buffer: the pin is left floating when no resistor is
+  // fitted, and a pull-up here would waste ~100uA through the resistor when one is.
+  DIDR0 |= (1 << ADC3D);
 
   // Watchdog Configuration
-  cli();                                 
-  MCUSR &= ~(1 << WDRF);                 
-  WDTCR = (1 << WDCE) | (1 << WDE);      
-  WDTCR = (1 << WDTIE) | (1 << WDP3) | (1 << WDP0); 
-  sei();                                 
-  
-  set_sleep_mode(SLEEP_MODE_PWR_DOWN);   
-  // Setup complete, now pull RST HIGH to turn on MOSFET and allow FakeTec to run
-  // digitalWrite(RESET_PIN, HIGH);
+  cli();
+  MCUSR &= ~(1 << WDRF);
+  WDTCR = (1 << WDCE) | (1 << WDE);
+  WDTCR = (1 << WDTIE) | (1 << WDP3) | (1 << WDP0);
+  sei();
+
+  set_sleep_mode(SLEEP_MODE_PWR_DOWN);
+  // RESET_PIN stays floating INPUT (pull-up off); FakeTec's own pull-up holds RST HIGH
 }
 
 void loop() {
   if (wakeCount >= maxWakes) {
-    #if !DEBUG
-    print_str_p(PSTR("Rst\n"));
+    DBG_STR("Rst\n");
+
+    #if DEBUG_LED
+    digitalWrite(LED_PIN, HIGH); // LED on for the duration of the reset pulse
     #endif
 
-    // Pull RST to GND for 200ms, then release back to floating INPUT
+    // Pull RST to GND for 500ms, then release back to floating INPUT
     digitalWrite(RESET_PIN, LOW);
     pinMode(RESET_PIN, OUTPUT);
     delay(500);
     pinMode(RESET_PIN, INPUT);
 
-    //MOSFET gate control: drive LOW to turn off MOSFET, HIGH to turn on
-    // digitalWrite(RESET_PIN, LOW);       
-    // delay(2000);                          
-    // digitalWrite(RESET_PIN, HIGH);    
-    
-    wakeCount = 0;                      
+    #if DEBUG_LED
+    digitalWrite(LED_PIN, LOW);
+    #endif
+
+    wakeCount = 0;
   }
 
+  // Turn the BOD off for the duration of sleep only (saves ~15-20uA); it re-enables
+  // automatically on wake, so brown-out protection still applies while running.
+  // Timed sequence: sleep_cpu() must follow within 3 cycles of sleep_bod_disable(),
+  // and sei() delays interrupts by one instruction so the WDT can't fire in between.
+  // Has no effect if the BOD is already disabled by fuse.
+  cli();
   sleep_enable();
+  sleep_bod_disable();
+  sei();
   sleep_cpu();
-  sleep_disable(); 
+  sleep_disable();
 }
