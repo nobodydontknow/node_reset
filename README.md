@@ -15,10 +15,10 @@ Be sure to burn fuses to set clock to 9.6 MHz, otherwise serial output will not 
 | --- | --- | --- |
 | 1 | PB5 | ATtiny RESET (programming only) |
 | 2 | PB3 | Delay resistor to GND (see below) |
-| 3 | PB4 | Debug LED output (`DEBUG_LED`) |
+| 3 | PB4 | Reset output -> connect to target MCU reset pin |
 | 4 | GND | Ground |
-| 5 | PB0 | Reset output -> connect to target MCU reset pin |
-| 6 | PB1 | Serial TX output (`DEBUG_SERIAL`) |
+| 5 | PB0 | Serial TX output (`DEBUG_SERIAL`) |
+| 6 | PB1 | Debug LED output (`DEBUG_LED`) |
 | 7 | PB2 | Unused |
 | 8 | VCC | Supply + |
 
@@ -32,13 +32,13 @@ Debug output is selected with two defines at the top of `src/main.cpp`. Both are
 
 ### `DEBUG_SERIAL 1`
 
-Serial output at 2400bps (8N1) on physical pin 6 (PB1), via software bit-bang routines.
+Serial output at 2400bps (8N1) on physical pin 5 (PB0), via software bit-bang routines.
 
 At startup it prints open or resistor-present status, the ADC reading and maxWakes. It prints `Rst` each time a reset is triggered.
 
 ### `DEBUG_LED 1`
 
-Connect an LED with a series resistor from physical pin 3 (PB4) to ground.
+Connect an LED with a series resistor from physical pin 6 (PB1) to ground.
 
 At startup, if no resistor is present, the LED first flashes `101010` as a marker. It then flashes the maxWakes value. Each digit is shown as that many long blinks, and a zero digit is one short blink. The LED is also lit for the duration of each reset pulse.
 

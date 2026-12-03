@@ -17,9 +17,9 @@
 #endif
 
 // --- PIN ASSIGNMENTS ---
-const uint8_t RESET_PIN = PB0;          // Physical Leg 5 (PB0) -> Reset output (open-drain)
-#define TX_PIN PB1                      // Physical Leg 6 (PB1) -> Serial TX (DEBUG_SERIAL)
-const uint8_t LED_PIN = PB4;            // Physical Leg 3 (PB4) -> Debug LED (DEBUG_LED)
+const uint8_t RESET_PIN = PB4;          // Physical Leg 3 (PB4) -> Reset output (open-drain)
+#define TX_PIN PB0                      // Physical Leg 5 (PB0) -> Serial TX (DEBUG_SERIAL)
+const uint8_t LED_PIN = PB1;            // Physical Leg 6 (PB1) -> Debug LED (DEBUG_LED)
 const analog_pin_t DELAY_PIN = A3;      // Physical Leg 2 (PB3) -> Delay input
 
 // --- VOLTAGE-CALIBRATED CONSTANTS ---
