@@ -4,13 +4,12 @@
 #include <util/delay.h> // Native AVR cycle-accurate delay header
 
 // --- DEBUG CONFIGURATION ---
-// Set one to 1 to enable. Both off = no debug output (smallest, lowest power).
+// LED blink codes are always built in and only run if an LED is detected on LED_PIN
+// at power-up. Serial and LED together exceed the ATtiny13A's 1KB flash, so enabling
+// DEBUG_SERIAL removes the LED code.
 #define DEBUG_SERIAL 0  // 2400 baud bit-bang serial output on TX_PIN
-#define DEBUG_LED    0  // Blink-code output on LED_PIN (connect LED + resistor to GND)
-
-#if DEBUG_SERIAL && DEBUG_LED
-#error "DEBUG_SERIAL and DEBUG_LED together exceed the ATtiny13A's 1KB flash - enable only one"
-#endif
+#define LED_SUPPORT (!DEBUG_SERIAL)
+#define LED_DIAG     0  // 1 = skip detection, force LED on and flash the raw LED-detect ADC reading
 
 #ifndef WDTIE
 #define WDTIE WDIE
@@ -19,13 +18,16 @@
 // --- PIN ASSIGNMENTS ---
 const uint8_t RESET_PIN = PB4;          // Physical Leg 3 (PB4) -> Reset output (open-drain)
 #define TX_PIN PB0                      // Physical Leg 5 (PB0) -> Serial TX (DEBUG_SERIAL)
-const uint8_t LED_PIN = PB1;            // Physical Leg 6 (PB1) -> Debug LED (DEBUG_LED)
+const uint8_t LED_PIN = PB2;            // Physical Leg 7 (PB2) -> Debug LED (auto-detected)
+const analog_pin_t LED_ADC = A1;        // ADC channel for PB2, used for LED detection
 const analog_pin_t DELAY_PIN = A3;      // Physical Leg 2 (PB3) -> Delay input
+// PB1 (leg 6) is unused
 
-// --- VOLTAGE-CALIBRATED CONSTANTS ---
-// At 3.8V VCC, the Watchdog runs at ~8.2 seconds per wake cycle.
-// 86,400 seconds / 8.2 seconds = ~10,536 wakes per day.
-const uint32_t WAKES_PER_DAY = 10536UL;
+// --- CALIBRATED CONSTANTS ---
+// Measured: the Watchdog runs at ~9.1 seconds per wake cycle (same at 3.97V and 5V).
+// 86,400 seconds / 9.1 seconds = ~9,495 wakes per day.
+// The watchdog oscillator varies ~+/-10% between chips and with temperature.
+const uint32_t WAKES_PER_DAY = 9495UL;
 
 // CRITICAL: Must use uint32_t to hold numbers above 65,535
 volatile uint32_t wakeCount = 0;
@@ -37,21 +39,48 @@ uint16_t adcValue;       // ADC reading of DELAY_PIN with internal pull-up enabl
 const uint16_t ADC_SHORT_MAX = 15;   // Below this = shorted to GND (test mode)
 const uint16_t ADC_OPEN_MIN  = 620;  // Above this = no resistor present
 
+// LED detection: with the internal pull-up on, an LED + resistor to GND clamps the pin
+// near the LED's low-current forward voltage (~1.6V red to ~2.6V white = ADC ~430-700
+// at 3.8V). With nothing attached the pull-up holds the pin at VCC (ADC ~1023).
+const uint16_t LED_DETECT_MAX = 900; // Below this = LED attached
+
 
 ISR(WDT_vect) {
   wakeCount++;
 }
 
 
-#if DEBUG_LED
+#if LED_SUPPORT
+bool ledPresent = false;
+
+// Returns true if an LED (with series resistor) is connected from LED_PIN to GND.
+// Leaves the pin as a LOW output if so, otherwise as an input with pull-up.
+bool detectLed() {
+  pinMode(LED_PIN, INPUT_PULLUP);
+  delayMicroseconds(500); // Let the pin settle through the pull-up
+  if ((uint16_t)analogRead(LED_ADC) < LED_DETECT_MAX) {
+    // Drive LOW so the pull-up doesn't leak ~50-100uA through the LED during sleep
+    digitalWrite(LED_PIN, LOW);
+    pinMode(LED_PIN, OUTPUT);
+    return true;
+  }
+  return false;
+}
+
 // --- LIGHTWEIGHT BLINK DEBUGGER ROUTINE ---
-// Each digit is shown as that many long blinks; a zero digit is one short blink.
+// Start marker: 2s solid on, then 1s off.
+// Digits 1-9: that many quick blinks (200ms on / 300ms off).
+// Zero: one long 1s blink, so it can't be mistaken for a 1 or missed.
+// Digits are separated by 1.5s off. Leading zeros are not shown.
+// Does nothing if no LED was detected at power-up.
 void flashNumber(uint32_t val) {
+  if (!ledPresent) return;
+
   uint32_t divisor = 100000UL;  // Handle up to 6 digits
   bool started = false;
 
-  digitalWrite(LED_PIN, LOW);
-  delay(1500);
+  digitalWrite(LED_PIN, HIGH); delay(2000); // Start marker
+  digitalWrite(LED_PIN, LOW);  delay(1000);
 
   while (divisor > 0) {
     uint8_t digit = 0;
@@ -65,15 +94,15 @@ void flashNumber(uint32_t val) {
       started = true;
 
       if (digit == 0) {
-        digitalWrite(LED_PIN, HIGH); delay(40);
+        digitalWrite(LED_PIN, HIGH); delay(1000);
         digitalWrite(LED_PIN, LOW);  delay(300);
       } else {
         for (uint8_t i = 0; i < digit; i++) {
-          digitalWrite(LED_PIN, HIGH); delay(800);
+          digitalWrite(LED_PIN, HIGH); delay(200);
           digitalWrite(LED_PIN, LOW);  delay(300);
         }
       }
-      delay(1500);
+      delay(1200); // + 300ms after last blink = 1.5s gap between digits
     }
     divisor /= 10;
   }
@@ -161,14 +190,12 @@ bool isOpenPin() {
 
 void setup() {
   // Unused pins: enable internal pull-ups (DDRB is 0 at reset = input) so they don't float.
-  // PB2 (leg 7) is always unused; TX/LED pins are unused when their debug option is off.
+  // PB1 (leg 6) is always unused; TX is unused when DEBUG_SERIAL is off. LED_PIN gets
+  // a pull-up too, and is switched to a LOW output below if an LED is detected.
   // PB5 (leg 1) is the ATtiny's own RESET and already has a permanent internal pull-up.
-  uint8_t unusedPins = (1 << PB2);
+  uint8_t unusedPins = (1 << PB1) | (1 << LED_PIN);
   #if !DEBUG_SERIAL
   unusedPins |= (1 << TX_PIN);
-  #endif
-  #if !DEBUG_LED
-  unusedPins |= (1 << LED_PIN);
   #endif
   PORTB |= unusedPins;
 
@@ -182,14 +209,24 @@ void setup() {
   _delay_ms(50);
   #endif
 
-  #if DEBUG_LED
+  #if LED_SUPPORT
+  #if LED_DIAG
+  // Take the same reading detectLed() uses, then force the LED on and flash it
+  pinMode(LED_PIN, INPUT_PULLUP);
+  delayMicroseconds(500);
+  uint16_t ledAdc = analogRead(LED_ADC);
   digitalWrite(LED_PIN, LOW);
   pinMode(LED_PIN, OUTPUT);
+  ledPresent = true;
+  flashNumber(ledAdc);
+  #else
+  ledPresent = detectLed();
+  #endif
   #endif
 
   if (isOpenPin()) {
     maxWakes = (uint32_t)resetDays * WAKES_PER_DAY;
-    #if DEBUG_LED
+    #if LED_SUPPORT
     flashNumber(101010); // Marker: no resistor present
     #endif
     DBG_STR("\nOpen ");
@@ -197,7 +234,7 @@ void setup() {
     // Scale linearly across the resistor band (ADC_SHORT_MAX..ADC_OPEN_MIN) so the
     // largest resistor below the open threshold approaches the full resetDays
     if (adcValue < ADC_SHORT_MAX) {
-      maxWakes = 3; // Shorted = test mode, 3 wakes (~24s) before reset
+      maxWakes = 3; // Shorted = test mode, 3 wakes (~27s) before reset
     } else {
       maxWakes = (uint32_t)resetDays * WAKES_PER_DAY * (adcValue - ADC_SHORT_MAX)
                  / (ADC_OPEN_MIN - ADC_SHORT_MAX);
@@ -213,7 +250,7 @@ void setup() {
   DBG_NUM(maxWakes);
   DBG_STR("\n\n");
 
-  #if DEBUG_LED
+  #if LED_SUPPORT
   // flashNumber(adcValue); // Flash ADC value for debugging
   flashNumber(maxWakes);
   #endif
@@ -240,8 +277,8 @@ void loop() {
   if (wakeCount >= maxWakes) {
     DBG_STR("Rst\n");
 
-    #if DEBUG_LED
-    digitalWrite(LED_PIN, HIGH); // LED on for the duration of the reset pulse
+    #if LED_SUPPORT
+    if (ledPresent) digitalWrite(LED_PIN, HIGH); // LED on for the duration of the reset pulse
     #endif
 
     // Pull RST to GND for 500ms, then release back to floating INPUT
@@ -250,8 +287,8 @@ void loop() {
     delay(500);
     pinMode(RESET_PIN, INPUT);
 
-    #if DEBUG_LED
-    digitalWrite(LED_PIN, LOW);
+    #if LED_SUPPORT
+    if (ledPresent) digitalWrite(LED_PIN, LOW);
     #endif
 
     wakeCount = 0;
