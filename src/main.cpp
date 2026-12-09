@@ -188,6 +188,25 @@ bool isOpenPin() {
   return (adcValue > ADC_OPEN_MIN);
 }
 
+// Pull RST to GND for 500ms, then release back to floating INPUT.
+// The LED (if detected) is lit for the duration of the pulse.
+void sendReset() {
+  DBG_STR("Rst\n");
+
+  #if LED_SUPPORT
+  if (ledPresent) digitalWrite(LED_PIN, HIGH);
+  #endif
+
+  digitalWrite(RESET_PIN, LOW);
+  pinMode(RESET_PIN, OUTPUT);
+  delay(500);
+  pinMode(RESET_PIN, INPUT);
+
+  #if LED_SUPPORT
+  if (ledPresent) digitalWrite(LED_PIN, LOW);
+  #endif
+}
+
 void setup() {
   // Unused pins: enable internal pull-ups (DDRB is 0 at reset = input) so they don't float.
   // PB1 (leg 6) is always unused; TX is unused when DEBUG_SERIAL is off. LED_PIN gets
@@ -224,12 +243,18 @@ void setup() {
   #endif
   #endif
 
+  // Boot reset: this runs on every start-up, including recovery from a brown-out
+  // (the BOD holds the ATtiny in reset while VCC is below ~2.7V and releases it once
+  // VCC recovers). Reset the repeater so it starts from a known state.
+  delay(500);
+  sendReset();
+
   if (isOpenPin()) {
     maxWakes = (uint32_t)resetDays * WAKES_PER_DAY;
     #if LED_SUPPORT
     flashNumber(101010); // Marker: no resistor present
     #endif
-    DBG_STR("\nOpen ");
+    DBG_STR("\nOpen\n");
   } else {
     // Scale linearly across the resistor band (ADC_SHORT_MAX..ADC_OPEN_MIN) so the
     // largest resistor below the open threshold approaches the full resetDays
@@ -240,15 +265,14 @@ void setup() {
                  / (ADC_OPEN_MIN - ADC_SHORT_MAX);
     }
     if (maxWakes < 3) maxWakes = 3; // Safeguard: Ensure at least 3 wakes before reset
-    DBG_STR("\nScaled ");
+    DBG_STR("\nRes\n");
   }
 
-  DBG_NUM(resetDays);
-  DBG_STR("\nADC ");
+  DBG_STR("ADC ");
   DBG_NUM(adcValue);
   DBG_STR("\nmW ");
   DBG_NUM(maxWakes);
-  DBG_STR("\n\n");
+  DBG_STR("\n");
 
   #if LED_SUPPORT
   // flashNumber(adcValue); // Flash ADC value for debugging
@@ -275,27 +299,14 @@ void setup() {
 
 void loop() {
   if (wakeCount >= maxWakes) {
-    DBG_STR("Rst\n");
-
-    #if LED_SUPPORT
-    if (ledPresent) digitalWrite(LED_PIN, HIGH); // LED on for the duration of the reset pulse
-    #endif
-
-    // Pull RST to GND for 500ms, then release back to floating INPUT
-    digitalWrite(RESET_PIN, LOW);
-    pinMode(RESET_PIN, OUTPUT);
-    delay(500);
-    pinMode(RESET_PIN, INPUT);
-
-    #if LED_SUPPORT
-    if (ledPresent) digitalWrite(LED_PIN, LOW);
-    #endif
-
+    sendReset();
     wakeCount = 0;
   }
 
   // Turn the BOD off for the duration of sleep only (saves ~15-20uA); it re-enables
   // automatically on wake, so brown-out protection still applies while running.
+  // A VCC dip below ~2.7V that is still present at the next wake (every ~9s) triggers
+  // a brown-out reset; only dips that start and end within one sleep are missed.
   // Timed sequence: sleep_cpu() must follow within 3 cycles of sleep_bod_disable(),
   // and sei() delays interrupts by one instruction so the WDT can't fire in between.
   // Has no effect if the BOD is already disabled by fuse.

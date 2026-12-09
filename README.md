@@ -24,6 +24,12 @@ Be sure to burn fuses to set clock to 9.6 MHz, otherwise serial output will not 
 
 The reset output is open-drain: it floats while idle (the target's own pull-up holds its reset HIGH) and is driven LOW for 500ms to reset the target.
 
+## Reset at start-up and after a brown-out
+
+The target is also reset 0.5 seconds after every start-up of node_reset, so it begins in a known state. This includes recovery from a brown-out. If the supply drops below ~2.7V, the ATtiny's brown-out detector (BOD) holds it in reset. When the voltage recovers, the ATtiny restarts and resets the target.
+
+This requires the BOD fuse to be set to 2.7V, which is PlatformIO's default for this board. To save power, the BOD is switched off while the ATtiny sleeps and switched back on at each wake-up, about every 9 seconds. A low voltage that is still present at a wake-up is detected. A dip that starts and ends between two wake-ups is missed.
+
 Unused pins are held by internal pull-ups to avoid floating inputs.
 
 ## Debug output
